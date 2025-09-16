@@ -1,0 +1,92 @@
+import requests
+import datetime
+import json
+import os
+from telegram import Bot
+from apscheduler.schedulers.blocking import BlockingScheduler
+from bs4 import BeautifulSoup
+
+TOKEN = "7670880210:AAF5f1c5-5sMVjTSWoh1pfCoPpwsdqoc6H4"
+CHAT_ID = "6581206832"
+DATA_FILE = "emas_data.json"
+bot = Bot(token=TOKEN)
+
+def get_emas_price():
+    url = "https://www.indogold.id/harga-emas-hari-ini"
+    response = requests.get(url)
+    soup = BeautifulSoup(response.content, "lxml")
+    # Cari tabel harga emas
+    table = soup.find("table")
+    if not table:
+        raise Exception("Tabel harga emas tidak ditemukan di Indogold!")
+    rows = table.find_all("tr")
+    for row in rows:
+        cols = row.find_all("td")
+        if cols and ("1 Gram" in cols[0].text or "1 gram" in cols[0].text):
+            harga = cols[1].text.strip()
+            # Format harga: "1.123.000" atau "1,123,000"
+            harga = harga.replace(".", "").replace(",", "")
+            if harga.isdigit():
+                return float(harga)
+    raise Exception("Harga emas 1 gram tidak ditemukan!")
+
+def load_data():
+    if os.path.exists(DATA_FILE):
+        with open(DATA_FILE, "r") as f:
+            return json.load(f)
+    return {}
+
+def save_data(data):
+    with open(DATA_FILE, "w") as f:
+        json.dump(data, f)
+
+def compare_prices(today_price, data):
+    today = datetime.date.today()
+    result = []
+    dates_to_compare = [
+        ("Kemarin", today - datetime.timedelta(days=1)),
+        ("3 hari lalu", today - datetime.timedelta(days=3)),
+        ("1 minggu lalu", today - datetime.timedelta(days=7))
+    ]
+    same_dates = []
+    for label, d in dates_to_compare:
+        d_str = d.isoformat()
+        price = data.get(d_str)
+        if price is not None:
+            result.append(f"Harga {label} ({d_str}): Rp {int(price):,}")
+            if price == today_price:
+                same_dates.append(d_str)
+        else:
+            result.append(f"Harga {label} ({d_str}): Tidak ada data")
+    return result, same_dates
+
+def send_update():
+    today = datetime.date.today()
+    today_str = today.isoformat()
+    data = load_data()
+    try:
+        today_price = get_emas_price()
+    except Exception as e:
+        bot.send_message(chat_id=CHAT_ID, text=f"Gagal mengambil harga emas: {str(e)}")
+        return
+    data[today_str] = today_price
+    save_data(data)
+
+    compare_result, same_dates = compare_prices(today_price, data)
+    message = f"Harga emas fisik hari ini ({today_str}): Rp {int(today_price):,}\n"
+    message += "\n".join(compare_result)
+    if same_dates:
+        message += "\n\nHarga hari ini sama dengan tanggal berikut:\n"
+        for d_str in same_dates:
+            d = datetime.date.fromisoformat(d_str)
+            message += f"- {d.day} {d.strftime('%B')} {d.year}\n"
+    else:
+        message += "\n\nHarga hari ini tidak sama dengan tanggal-tanggal sebelumnya."
+    bot.send_message(chat_id=CHAT_ID, text=message)
+
+if __name__ == "__main__":
+    scheduler = BlockingScheduler()
+    # Menjadwalkan setiap hari jam 19:00
+    scheduler.add_job(send_update, 'cron', hour=19, minute=0)
+    print("Bot emas berjalan...")
+    scheduler.start()
